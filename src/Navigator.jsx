@@ -17,6 +17,19 @@ const createNavigatorIcon = (heading = 0) => {
     });
 };
 
+// ДОБАВЛЕНО: Кастомная иконка для точки назначения (решает проблему с битой картинкой)
+const createDestinationIcon = () => {
+    return new L.DivIcon({
+        className: 'custom-destination-icon smooth-marker',
+        html: `
+      <svg viewBox="0 0 24 24" fill="#EA4335" stroke="#ffffff" stroke-width="2" stroke-linejoin="round" xmlns="http://www.w3.org/2000/svg">
+        <path d="M12 2C8.13 2 5 5.13 5 9c0 5.25 7 13 7 13s7-7.75 7-13c0-3.87-3.13-7-7-7zm0 9.5c-1.38 0-2.5-1.12-2.5-2.5s1.12-2.5 2.5-2.5 2.5 1.12 2.5 2.5-1.12 2.5-2.5 2.5z"/>
+      </svg>`,
+        iconSize: [36, 36],
+        iconAnchor: [18, 36], // Смещение вниз, чтобы острие метки указывало точно на координаты
+    });
+};
+
 // Обработчик клика по карте
 const MapEventsHandler = ({ onMapClick }) => {
     useMapEvents({
@@ -312,7 +325,8 @@ const Navigator = () => {
 
                 <MapEventsHandler onMapClick={handleMapClick} />
                 <Marker position={userPos} icon={createNavigatorIcon(heading)} />
-                {destination && <Marker position={destination} />}
+                {/* ДОБАВЛЕНО: Теперь точка назначения использует новую векторную иконку */}
+                {destination && <Marker position={destination} icon={createDestinationIcon()} />}
                 {destination && <Routing start={userPos} end={destination} setRouteInfo={setRouteInfo} />}
             </MapContainer>
 
