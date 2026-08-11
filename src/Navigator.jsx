@@ -27,55 +27,85 @@ const MapEventsHandler = ({ onMapClick }) => {
     return null;
 };
 
-// Компонент маршрута
+// Компонент маршрута (ИСПРАВЛЕННЫЙ)
 const Routing = ({ start, end, setRouteInfo }) => {
     const map = useMap();
     const routingControlRef = useRef(null);
+    const prevEndRef = useRef(end);
 
     useEffect(() => {
         if (!start || !end) return;
 
-        if (routingControlRef.current) {
-            map.removeControl(routingControlRef.current);
-        }
+        // Проверяем, изменилась ли именно КОНЕЧНАЯ точка (новая цель)
+        const isNewDestination = !prevEndRef.current || prevEndRef.current[0] !== end[0] || prevEndRef.current[1] !== end[1];
+        prevEndRef.current = end;
 
-        const routingControl = L.Routing.control({
-            waypoints: [L.latLng(start[0], start[1]), L.latLng(end[0], end[1])],
-            routeWhileDragging: false,
-            showAlternatives: false,
-            fitSelectedRoutes: true,
-            show: false,
-            addWaypoints: false,
-            lineOptions: {
-                styles: [{ color: '#4285F4', opacity: 0.9, weight: 6, className: 'route-line' }]
-            },
-            createMarker: () => null
-        }).addTo(map);
+        // Если контрола маршрута еще нет — создаем его
+        if (!routingControlRef.current) {
+            const routingControl = L.Routing.control({
+                waypoints: [L.latLng(start[0], start[1]), L.latLng(end[0], end[1])],
+                routeWhileDragging: false,
+                showAlternatives: false,
+                fitSelectedRoutes: false, // Отключаем автоматический сброс зума!
+                show: false,
+                addWaypoints: false,
+                lineOptions: {
+                    styles: [{ color: '#4285F4', opacity: 0.9, weight: 6, className: 'route-line' }]
+                },
+                createMarker: () => null
+            }).addTo(map);
 
-        routingControl.on('routesfound', function (e) {
-            const summary = e.routes[0].summary;
-            const currentDist = (summary.totalDistance / 1000).toFixed(1);
-            const currentMins = summary.totalTime / 60;
+            routingControl.on('routesfound', function (e) {
+                const summary = e.routes[0].summary;
+                const currentDist = (summary.totalDistance / 1000).toFixed(1);
+                const currentMins = summary.totalTime / 60;
 
-            setRouteInfo(prev => {
-                const isNewRoute = !prev || prev.initialDistance === undefined;
-                return {
-                    distance: currentDist,
-                    time: currentMins,
-                    initialDistance: isNewRoute ? currentDist : prev.initialDistance
-                };
+                // Если задали НОВУЮ точку - только тогда один раз отдаляем камеру, чтобы показать маршрут
+                if (routingControlRef.current._isNewDestination) {
+                    const line = L.polyline(e.routes[0].coordinates);
+                    map.fitBounds(line.getBounds(), { padding: [50, 50] });
+                    routingControlRef.current._isNewDestination = false;
+                }
+
+                setRouteInfo(prev => {
+                    const shouldResetInitial = routingControlRef.current._isNewRouteSet;
+                    if (shouldResetInitial) {
+                        routingControlRef.current._isNewRouteSet = false;
+                    }
+                    return {
+                        distance: currentDist,
+                        time: currentMins,
+                        initialDistance: (shouldResetInitial || !prev) ? currentDist : prev.initialDistance
+                    };
+                });
             });
-        });
 
-        routingControlRef.current = routingControl;
+            routingControl._isNewDestination = true;
+            routingControl._isNewRouteSet = true;
+            routingControlRef.current = routingControl;
+        } else {
+            // Если маршрут уже есть, мы просто обновляем точки (например, когда вы движетесь)
+            // Это НЕ будет сбрасывать ваш ручной зум!
+            if (isNewDestination) {
+                routingControlRef.current._isNewDestination = true;
+                routingControlRef.current._isNewRouteSet = true;
+            }
+            routingControlRef.current.setWaypoints([
+                L.latLng(start[0], start[1]),
+                L.latLng(end[0], end[1])
+            ]);
+        }
+    }, [start, end, map, setRouteInfo]);
 
+    // Очищаем маршрут с карты только при полной отмене
+    useEffect(() => {
         return () => {
             if (routingControlRef.current) {
                 map.removeControl(routingControlRef.current);
                 routingControlRef.current = null;
             }
         };
-    }, [start, end, map, setRouteInfo]);
+    }, [map]);
 
     return null;
 };
@@ -138,6 +168,7 @@ const Navigator = () => {
                         setHeading(newHeading);
                     }
 
+                    // Если нажали "Поехали", плавно ведем камеру за вами (зум при этом не сбрасывается)
                     if (isNavigating && mapRef.current) {
                         mapRef.current.panTo(newPos, { animate: true, duration: 1 });
                     }
@@ -235,7 +266,7 @@ const Navigator = () => {
                         <button type="button" className="btn-clear" onClick={stopNavigation}>✕</button>
                     )}
                     
-                    {/* Кнопка ручного запроса точной геолокации со стандартной иконкой */}
+                    {/* Кнопка ручного запроса точной геолокации */}
                     <button 
                         type="button" 
                         onClick={requestGeolocation}
