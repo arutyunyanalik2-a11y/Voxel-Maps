@@ -3,7 +3,6 @@ import { MapContainer, TileLayer, Marker, useMap, useMapEvents } from 'react-lea
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import 'leaflet-routing-machine';
-import logo from '../image/geo.png';
 
 // Кастомный векторный курсор (стрелка вашей геопозиции)
 const createNavigatorIcon = (heading = 0) => {
@@ -91,48 +90,76 @@ const Navigator = () => {
     const [hasCenteredInitial, setHasCenteredInitial] = useState(false);
 
     const mapRef = useRef(null);
+    const watchIdRef = useRef(null);
 
-    // Непрерывное отслеживание геопозиции в фоне
-    const locateUser = (forceFly = false) => {
+    // Запрос геолокации и принудительное определение точного места
+    const requestGeolocation = () => {
         if ('geolocation' in navigator) {
-            navigator.geolocation.watchPosition(
+            navigator.geolocation.getCurrentPosition(
                 (position) => {
-                    const { latitude, longitude, heading } = position.coords;
+                    const { latitude, longitude, heading: newHeading } = position.coords;
+                    const realPos = [latitude, longitude];
+                    
+                    setUserPos(realPos);
+                    if (newHeading !== null && !isNaN(newHeading)) {
+                        setHeading(newHeading);
+                    }
+
+                    // Летим камерой к вашей точной позиции
+                    if (mapRef.current) {
+                        mapRef.current.flyTo(realPos, 16, { animate: true, duration: 1.2 });
+                        setHasCenteredInitial(true);
+                    }
+                    
+                    // Включаем слежение при перемещении
+                    startWatching();
+                },
+                (error) => {
+                    console.warn("Ошибка геолокации:", error);
+                    alert("Не удалось определить локацию. Убедитесь, что разрешили доступ в браузере и используете HTTPS (или localhost).");
+                },
+                { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+            );
+        } else {
+            alert("Ваш браузер не поддерживает геолокацию.");
+        }
+    };
+
+    // Фоновое слежение за перемещением
+    const startWatching = () => {
+        if ('geolocation' in navigator && !watchIdRef.current) {
+            watchIdRef.current = navigator.geolocation.watchPosition(
+                (position) => {
+                    const { latitude, longitude, heading: newHeading } = position.coords;
                     const newPos = [latitude, longitude];
                     setUserPos(newPos);
 
-                    if (heading !== null && !isNaN(heading)) {
-                        setHeading(heading);
+                    if (newHeading !== null && !isNaN(newHeading)) {
+                        setHeading(newHeading);
                     }
 
-                    // Прилет камеры только при первой загрузке или принудительно из старта маршрута
-                    if ((!hasCenteredInitial || forceFly) && mapRef.current) {
-                        mapRef.current.flyTo(newPos, 16, { animate: true, duration: 1.2 });
-                        setHasCenteredInitial(true);
-                    }
-
-                    // Постоянное ведение камеры, если мы в пути
                     if (isNavigating && mapRef.current) {
                         mapRef.current.panTo(newPos, { animate: true, duration: 1 });
                     }
                 },
-                (error) => console.error("Ошибка GPS: ", error),
+                (error) => console.error("Ошибка отслеживания GPS: ", error),
                 { enableHighAccuracy: true, maximumAge: 0, timeout: 5000 }
             );
         }
     };
 
+    // Сразу при открытии компонента запрашиваем локацию
     useEffect(() => {
-        if (navigator.permissions) {
-            navigator.permissions.query({ name: 'geolocation' }).then((result) => {
-                if (result.state === 'granted') {
-                    locateUser();
-                }
-            });
-        }
-    }, []);
+        requestGeolocation();
+        
+        return () => {
+            if (watchIdRef.current) {
+                navigator.geolocation.clearWatch(watchIdRef.current);
+            }
+        };
+    }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    // МГНОВЕННОЕ центрирование на пользователе (для кнопок "Где я" и Компаса)
+    // Мгновенное центрирование на пользователе (для кнопки "Где я")
     const centerOnUser = () => {
         if (mapRef.current && userPos) {
             mapRef.current.flyTo(userPos, 16, { animate: true, duration: 1.2 });
@@ -170,7 +197,7 @@ const Navigator = () => {
 
     const startNavigation = () => {
         setIsNavigating(true);
-        locateUser(true);
+        centerOnUser();
     };
 
     const formatTime = (totalMinutes) => {
@@ -196,36 +223,43 @@ const Navigator = () => {
         <div className="voxel-map-wrapper">
 
             <div className="ui-panel top-panel">
-                <form onSubmit={handleSearch} className="search-form">
+                <form onSubmit={handleSearch} className="search-form" style={{ display: 'flex', alignItems: 'center' }}>
                     <input
                         type="text"
                         placeholder="Куда едем или кликните на карту..."
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
+                        style={{ flexGrow: 1 }}
                     />
                     {searchQuery && (
                         <button type="button" className="btn-clear" onClick={stopNavigation}>✕</button>
                     )}
+                    
+                    {/* Кнопка ручного запроса точной геолокации со стандартной иконкой */}
+                    <button 
+                        type="button" 
+                        onClick={requestGeolocation}
+                        title="Найти моё точное местоположение"
+                        style={{ background: 'transparent', border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', padding: '0 8px' }}
+                    >
+                        <svg viewBox="0 0 24 24" fill="none" stroke="#4285F4" strokeWidth="2" width="24" height="24">
+                            <circle cx="12" cy="12" r="7" />
+                            <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+                        </svg>
+                    </button>
+
                     <button type="submit" className="btn-search">Найти</button>
                 </form>
             </div>
 
             <div className="map-controls">
-                {/* Кнопка мгновенного центрирования */}
+                {/* Кнопка мгновенного центрирования "Где я?" */}
                 <button onClick={centerOnUser} className="control-btn" title="Где я?">
                     <svg viewBox="0 0 24 24" fill="none" stroke="#4285F4" strokeWidth="2" width="22" height="22">
                         <circle cx="12" cy="12" r="7" />
                         <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
                     </svg>
                 </button>
-
-                {/* Компас. Вращается в зависимости от направления телефона. При клике центрирует карту */}
-                {/* <button onClick={centerOnUser} className="control-btn compass-btn" title="Компас">
-                    <svg style={{ transform: `rotate(${-heading}deg)`, transition: 'transform 0.3s ease-out' }} viewBox="0 0 24 24" fill="none" width="26" height="26">
-                        <path d="M12 2L16 12L12 22L8 12L12 2Z" fill="#cccccc" />
-                        <path d="M12 2L16 12L12 12L8 12L12 2Z" fill="#ff4444" />
-                    </svg>
-                </button> */}
 
                 <div className="zoom-group">
                     <button onClick={() => mapRef.current?.zoomIn()} className="control-btn">+</button>
@@ -276,7 +310,6 @@ const Navigator = () => {
                 </div>
             )}
         </div>
-        
     );
 };
 
