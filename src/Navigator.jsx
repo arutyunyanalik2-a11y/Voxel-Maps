@@ -289,8 +289,11 @@ export default function Navigator() {
                     <div className="row between"><strong>{fmtTime(nav.sec)}</strong><span>{fmtDist(nav.left)}</span></div>
                     {mode === 'car' && nav.sec > 32400 && <div>С ночным отдыхом: около {fmtTime(withRest(nav.sec))} (без пробок и очередей на границах)</div>}
                     <div className="bar"><i style={{ width: `${nav.progress}%` }} /></div>
-                    {!via && <button onClick={() => setAskStop(true)}>Остановка по пути</button>}
-                    <button onClick={() => setShowSteps(!showSteps)}>{showSteps ? 'Скрыть шаги' : 'По шагам'}</button>
+                    <div className='button-down'>
+                    {!via && <button className='ostonovka' onClick={() => setAskStop(true)}>Остановка по пути</button>}
+                    <hr className='hr'/>
+                    <button className='po-sogam' onClick={() => setShowSteps(!showSteps)}>{showSteps ? 'Скрыть шаги' : 'По шагам'}</button>
+                    </div>
                     {showSteps && <ol className="steps">{nav.steps.filter((s) => s.km > 0).map((s) => (
                         <li key={s.at}><button onClick={() => {
                             const [x, y] = s.step.maneuver.location;

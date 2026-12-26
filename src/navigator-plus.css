@@ -58,7 +58,10 @@
     display: flex;
     align-items: center;
     gap: 8px;
+
 }
+
+
 
 .between {
     justify-content: space-between;
@@ -188,18 +191,24 @@
 
 @media (max-width: 600px) {
     .tools {
-        top: 48%;
+        top: 40%;
     }
 
     .hud strong {
         font-size: 24px;
+
+    }
+
+    .hud.bottom {
+        bottom: calc(50px + env(safe-area-inset-bottom, 0px));
+        box-sizing: border-box;
     }
 }
 
 /* 3D-стрелка */
 .me-tilt {
     /* transform: perspective(220px) rotateX(48deg); */
-    filter: drop-shadow(0 3px 0 #1b0f8a) drop-shadow(0 3px 0 #120a5c) drop-shadow(0 8px 5px #0008);
+    filter: drop-shadow(0 3px 5px #1b0f8a) drop-shadow(0 3px 2px #120a5c) drop-shadow(0 8px 5px #0008);
 }
 
 .me-rot {
@@ -229,4 +238,10 @@
 .steps button {
     width: 100%;
     text-align: left;
+
 }
+
+.button-down {
+    display: flex;
+}
+
