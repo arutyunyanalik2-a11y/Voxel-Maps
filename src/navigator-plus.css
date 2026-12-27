@@ -245,3 +245,69 @@
     display: flex;
 }
 
+.voxel-map-wrapper button.wx-now {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    align-self: flex-start;
+    max-width: 100%;
+    text-align: left;
+}
+
+.wx-pin {
+    background: none;
+    border: 0;
+}
+
+.wx-pin span {
+    display: block;
+    white-space: nowrap;
+    text-align: center;
+    background: #fff;
+    color: #171a2e;
+    border-radius: 14px;
+    padding: 4px 6px;
+    font-weight: 700;
+    box-shadow: 0 3px 10px #0004;
+}
+
+.voxel-map-wrapper .wx-list {
+    width: min(360px, 90%);
+    max-height: 70vh;
+}
+
+.wx-list ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    overflow: auto;
+}
+
+.voxel-map-wrapper .wx-list li button {
+    width: 100%;
+    text-align: left;
+}
+
+.wx-list small {
+    display: block;
+    opacity: .7;
+}
+
+.wx-list a {
+    font-size: 11px;
+    color: inherit;
+}
+
+.map3d {
+    position: absolute !important;
+    inset: 0;
+    z-index: 900;
+}
+
+.dark .map3d .maplibregl-canvas {
+    filter: invert(1) hue-rotate(180deg) brightness(.9) contrast(.9);
+}
+
+.map3d .maplibregl-ctrl-bottom-right {
+    bottom: env(safe-area-inset-bottom, 0px);
+}

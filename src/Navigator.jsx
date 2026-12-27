@@ -5,6 +5,7 @@ import 'leaflet/dist/leaflet.css';
 import * as turf from '@turf/turf';
 import { getRoutes, watchPosition, speak, phrase, findPlaces, getRates } from './lib';
 import './navigator-plus.css';
+import Map3D from './Map3D';
 // Летний режим сохранён в summerMode.js (закомментирован)
 
 const Icon = ({ d }) => <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" width="22" height="22"><path d={d} /></svg>;
@@ -36,6 +37,62 @@ const fmtTime = (sec) => {
 const fmtDist = (km) => (km < 1 ? `${Math.round(km * 100) * 10} м` : `${km.toFixed(1)} км`);
 // За рулём: после каждых 9 ч пути 11 ч отдыха
 const withRest = (sec) => sec + Math.max(0, Math.ceil(sec / 32400) - 1) * 39600;
+
+// Коды погоды Open-Meteo
+const sky = (c) => c >= 95 ? ['⛈️', 'гроза'] : c >= 85 ? ['🌨️', 'снегопад'] : c >= 80 ? ['🌧️', 'ливень']
+    : c >= 71 ? ['🌨️', 'снег'] : [56, 57, 66, 67].includes(c) ? ['🧊', 'ледяной дождь'] : c >= 61 ? ['🌧️', 'дождь']
+        : c >= 51 ? ['🌦️', 'морось'] : c >= 45 ? ['🌫️', 'туман'] : c === 3 ? ['☁️', 'пасмурно'] : c >= 1 ? ['⛅', 'облачно'] : ['☀️', 'ясно'];
+const deg = (t) => `${t > 0 ? '+' : ''}${Math.round(t)}°`;
+const hhmm = (ms) => new Date(ms).toLocaleString('ru-RU', { weekday: 'short', hour: '2-digit', minute: '2-digit' });
+const weatherIcon = (w) => L.divIcon({ className: 'wx-pin', iconSize: [64, 28], iconAnchor: [32, 40], html: `<span>${sky(w.code)[0]} ${deg(w.temp)}</span>` });
+
+// Погода в точках маршрута на время, когда вы там будете
+function useRouteWeather(route, mode, doneRef) {
+    const [points, setPoints] = useState([]);
+    const [error, setError] = useState(false);
+    const [tick, setTick] = useState(0);
+    const names = useRef(new Map());
+    useEffect(() => { const id = setInterval(() => setTick((t) => t + 1), 15 * 60 * 1000); return () => clearInterval(id); }, []);
+    useEffect(() => { setPoints([]); }, [route]);
+    useEffect(() => {
+        if (!route) return;
+        let stale = false;
+        (async () => {
+            const total = route.distance / 1000, done = doneRef.current;
+            const gap = Math.max(50, total / 8);
+            const kms = [];
+            for (let km = 0; km < total - gap / 2; km += gap) kms.push(km);
+            kms.push(total);
+            const list = kms.map((km) => {
+                const [lon, lat] = turf.along(route.geometry, km).geometry.coordinates;
+                const sec = route.duration * Math.max(0, km - done) / total;
+                return { km, pos: [lat, lon], at: Date.now() + (mode === 'car' ? withRest(sec) : sec) * 1000 };
+            });
+            const r = await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${list.map((w) => w.pos[0].toFixed(3))}&longitude=${list.map((w) => w.pos[1].toFixed(3))}&hourly=temperature_2m,weather_code&forecast_days=7&timeformat=unixtime`);
+            if (!r.ok) throw new Error(r.status);
+            const data = [await r.json()].flat();
+            const ready = list.flatMap((w, i) => {
+                const h = data[i].hourly, j = h.time.findIndex((t) => t * 1000 >= w.at - 1800000);
+                return j < 0 ? [] : [{ ...w, temp: h.temperature_2m[j], code: h.weather_code[j], name: names.current.get(String(w.pos)) }];
+            });
+            if (stale) return;
+            setPoints(ready); setError(false);
+            // Названия местностей: по одному запросу в секунду (правило Nominatim)
+            for (const w of ready) {
+                if (w.name) continue;
+                await new Promise((ok) => setTimeout(ok, 1100));
+                if (stale) return;
+                const d = await (await fetch(`https://nominatim.openstreetmap.org/reverse?format=json&zoom=10&accept-language=ru&lat=${w.pos[0]}&lon=${w.pos[1]}`)).json();
+                const name = d.name || d.address?.state;
+                if (!name || stale) continue;
+                names.current.set(String(w.pos), name);
+                setPoints((all) => all.map((x) => (x.km === w.km ? { ...x, name } : x)));
+            }
+        })().catch(() => !stale && setError(true));
+        return () => { stale = true; };
+    }, [route, mode, tick]);
+    return [points, error];
+}
 
 function Events({ onClick, onDrag }) {
     useMapEvents({ click: (e) => onClick([e.latlng.lat, e.latlng.lng]), dragstart: onDrag });
@@ -81,19 +138,53 @@ export default function Navigator() {
     const [car, setCar] = useState(() => { try { return JSON.parse(localStorage.getItem('car')); } catch { return null; } });
 
     const marker = useRef(null), shown = useRef(null), heading = useRef(0), prev = useRef(null);
+    const moving = useRef(false), hasCompass = useRef(false), angle = useRef(0), doneRef = useRef(0);
+    const [is3d, setIs3d] = useState(false);
+    const [showWeather, setShowWeather] = useState(false);
     const follow = useRef(true), spoken = useRef(new Set()), lastReroute = useRef(0);
 
     useEffect(() => watchPosition(({ coords }) => {
         const p = [coords.latitude, coords.longitude];
-        if (coords.heading != null && coords.speed > 1) heading.current = coords.heading;
-        else if (prev.current && turf.distance([prev.current[1], prev.current[0]], [p[1], p[0]]) > 0.005)
-            heading.current = turf.bearing([prev.current[1], prev.current[0]], [p[1], p[0]]);
-        else if (prev.current) { setPos(p); return; }
-        prev.current = p;
+        const from = prev.current && [prev.current[1], prev.current[0]];
+        const dist = from ? turf.distance(from, [p[1], p[0]]) : 0;
+        moving.current = coords.speed != null ? coords.speed > 1.5 : dist > 0.02;
+        if (moving.current || !hasCompass.current) {
+            if (coords.heading != null && coords.speed > 1) heading.current = coords.heading;
+            else if (dist > 0.005) heading.current = turf.bearing(from, [p[1], p[0]]);
+        }
+        if (!from || dist > 0.005) prev.current = p;
         setPos(p);
         // убираем только сообщения о геолокации, остальные не трогаем
         setMsg((m) => (/геолокац|местоположени|HTTPS/i.test(m) ? '' : m));
     }, setMsg), []);
+
+    // Поворот стрелки по короткой дуге
+    const rotate = () => {
+        const rot = marker.current?.getElement()?.querySelector('.me-rot');
+        if (!rot) return;
+        angle.current += ((((heading.current - angle.current) % 360) + 540) % 360) - 180;
+        rot.style.transform = `rotate(${angle.current}deg)`;
+    };
+
+    // Компас: пока стоим или идём медленно, стрелка смотрит туда же, куда телефон
+    useEffect(() => {
+        const onTurn = (e) => {
+            const raw = e.webkitCompassHeading ?? (e.absolute && e.alpha != null ? 360 - e.alpha : null);
+            if (raw == null) return;
+            hasCompass.current = true;
+            if (moving.current) return;
+            const target = (raw + (window.screen.orientation?.angle || 0)) % 360;
+            const diff = ((target - heading.current + 540) % 360) - 180;
+            if (Math.abs(diff) < 1.5) return; // гасим дрожание
+            heading.current = (heading.current + diff * 0.25 + 360) % 360;
+            rotate();
+        };
+        const events = ['deviceorientationabsolute', 'deviceorientation'];
+        events.forEach((n) => window.addEventListener(n, onTurn));
+        return () => events.forEach((n) => window.removeEventListener(n, onTurn));
+    }, []);
+    // iPhone даёт компас только после разрешения по нажатию
+    const askCompass = () => { window.DeviceOrientationEvent?.requestPermission?.().catch(() => { }); };
 
     // Прогресс по маршруту
     const route = routes[active];
@@ -116,6 +207,11 @@ export default function Navigator() {
         nav = { steps, next, left, sec: route.duration * (left / total || 0), off: snap.properties.dist, snap: snap.geometry.coordinates, progress: Math.min(100, done / total * 100) };
     }
 
+    doneRef.current = nav ? route.distance / 1000 - nav.left : 0;
+    const [weather, weatherError] = useRouteWeather(route, mode, doneRef);
+    const here = weather.reduce((best, w) => (!best || Math.abs(w.km - doneRef.current) < Math.abs(best.km - doneRef.current) ? w : best), null);
+    const ahead = here && weather[weather.indexOf(here) + 1];
+
     // Конец первого участка при заезде — это остановка, а не цель
     const say = (step) => (via && step === route?.legs[0].steps.at(-1) ? 'остановка по пути' : phrase(step));
 
@@ -124,13 +220,7 @@ export default function Navigator() {
         if (!pos || !marker.current) return;
         const target = going && nav && nav.off < 0.03 ? [nav.snap[1], nav.snap[0]] : pos;
         const from = shown.current || target, start = performance.now();
-        const rot = marker.current.getElement()?.querySelector('.me-rot');
-        if (rot) {
-            const old = Number(rot.dataset.a || 0);
-            const a = old + ((((heading.current - old) % 360) + 540) % 360 - 180); // по короткой дуге
-            rot.dataset.a = a;
-            rot.style.transform = `rotate(${a}deg)`;
-        }
+        rotate();
         if (follow.current && map) map.setView(target, going ? 17 : Math.max(map.getZoom(), 15), { animate: true, duration: 0.9 });
         let frame;
         const tick = (now) => {
@@ -175,7 +265,7 @@ export default function Navigator() {
 
     const choose = (d) => { setRoutes([]); setGoing(false); setVia(null); setShowSteps(false); setAskStop(false); setDest(d); };
     const stop = () => { choose(null); setQuery(''); };
-    const locate = () => { if (pos && map) { follow.current = true; map.setView(pos, 16, { animate: true }); } };
+    const locate = () => { askCompass(); if (pos && map) { follow.current = true; map.setView(pos, 16, { animate: true }); } };
 
     useEffect(() => {
         if (!going || mode !== 'car') return;
@@ -247,6 +337,14 @@ export default function Navigator() {
                     <div className="chips">{PLACES.map(([t, n]) => <button key={t} onClick={() => nearby(t)}>{n}</button>)}
                         {places.length > 0 && <button onClick={() => setPlaces([])}>Скрыть</button>}</div>
                 </>}
+                {nav && here && (
+                    <button className="card wx-now" onClick={() => setShowWeather(true)}>
+                        <span>{sky(here.code)[0]} <b>{deg(here.temp)}</b> {here.name || 'здесь'}, {sky(here.code)[1]}</span>
+                        {ahead && <small>Дальше: {ahead.name || fmtDist(ahead.km - doneRef.current)} {sky(ahead.code)[0]} {deg(ahead.temp)}</small>}
+                        <small>Вся погода по пути ›</small>
+                    </button>
+                )}
+                {nav && weatherError && <div className="card">Погода сейчас не загрузилась</div>}
                 {via && <button className="grad" style={{ alignSelf: 'flex-end' }} onClick={removeStop}>✕ Убрать остановку</button>}
                 {msg && <div className="card" role="status" onClick={() => setMsg('')}>{msg}</div>}
             </div>
@@ -258,6 +356,7 @@ export default function Navigator() {
                 <button onClick={parkCar} aria-label={car ? 'Найти мою машину' : 'Запомнить машину'}><Icon d={I.park} /></button>
                 {car && <button onClick={() => { forgetCar(); setMsg('Метка машины удалена'); }} aria-label="Удалить метку машины" title="Удалить метку машины"><Icon d={I.trash} /></button>}
                 <button onClick={() => setMoney(!money)} aria-label="Калькулятор валют"><Icon d={I.money} /></button>
+                <button className={is3d ? 'grad' : ''} onClick={() => setIs3d(!is3d)} aria-label="Переключить 2D и 3D">{is3d ? '2D' : '3D'}</button>
                 <button onClick={() => setDark(!dark)} aria-label="Тёмная тема"><Icon d={I.theme} /></button>
             </div>
 
@@ -271,18 +370,40 @@ export default function Navigator() {
                 </div>
             )}
 
+            {showWeather && nav && (
+                <div className="card ask wx-list" role="dialog" aria-label="Погода по пути">
+                    <b>Погода по пути</b>
+                    <ul>{weather.map((w) => (
+                        <li key={w.km}><button onClick={() => { follow.current = false; map.setView(w.pos, 11); setShowWeather(false); }}>
+                            {sky(w.code)[0]} <b>{deg(w.temp)}</b> {w.name || `${Math.round(w.km)}-й км`}
+                            <small>{sky(w.code)[1]} · {w.km < doneRef.current ? 'позади' : hhmm(w.at)}</small>
+                        </button></li>
+                    ))}</ul>
+                    <a href="https://open-meteo.com" target="_blank" rel="noreferrer">Weather data by Open-Meteo.com</a>
+                    <button className="grad" onClick={() => setShowWeather(false)}>Закрыть</button>
+                </div>
+            )}
+
             {money && <div className="card money"><Currency /></div>}
 
-            <MapContainer center={[40.1872, 44.5152]} zoom={14} zoomControl={false} className="voxel-map-container" ref={setMap}>
-                <TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" maxZoom={19} attribution="&copy; OpenStreetMap" />
-                <Events onClick={(d) => !going && choose(d)} onDrag={() => { follow.current = false; }} />
-                {routes.map((r, i) => <Polyline key={`${r.distance}-${i}-${i === active}`} positions={r.geometry.coordinates.map(([x, y]) => [y, x])}
-                    pathOptions={{ color: i === active ? '#3a2bff' : '#9aa0b5', weight: i === active ? 8 : 5 }} eventHandlers={{ click: (e) => { L.DomEvent.stop(e); setActive(i); } }} />)}
-                {places.map((p) => <Marker key={p.id} position={p.pos} icon={placeIcon} eventHandlers={{ click: () => (going ? setVia(p.pos) : choose(p.pos)) }}><Tooltip>{p.name}</Tooltip></Marker>)}
-                {car && <Marker position={car} icon={carIcon} eventHandlers={{ contextmenu: forgetCar }}><Tooltip>Моя машина</Tooltip></Marker>}
-                {dest && <Marker position={dest} icon={destIcon} />}
-                {pos && <Marker ref={(m) => { marker.current = m; if (m && shown.current) m.setLatLng(shown.current); }} position={shown.current || pos} icon={arrowIcon} />}
-            </MapContainer>
+            <div style={{ height: '100%', visibility: is3d ? 'hidden' : 'visible' }}>
+                <MapContainer center={[40.1872, 44.5152]} zoom={14} zoomControl={false} className="voxel-map-container" ref={setMap}>
+                    <TileLayer url="https://tile.openstreetmap.org/{z}/{x}/{y}.png" maxZoom={19} attribution="&copy; OpenStreetMap" />
+                    <Events onClick={(d) => !going && choose(d)} onDrag={() => { follow.current = false; }} />
+                    {routes.map((r, i) => <Polyline key={`${r.distance}-${i}-${i === active}`} positions={r.geometry.coordinates.map(([x, y]) => [y, x])}
+                        pathOptions={{ color: i === active ? '#3a2bff' : '#9aa0b5', weight: i === active ? 8 : 5 }} eventHandlers={{ click: (e) => { L.DomEvent.stop(e); setActive(i); } }} />)}
+                    {nav && weather.map((w) => <Marker key={`w${w.km}`} position={w.pos} icon={weatherIcon(w)} eventHandlers={{ click: () => setShowWeather(true) }} />)}
+                    {places.map((p) => <Marker key={p.id} position={p.pos} icon={placeIcon} eventHandlers={{ click: () => (going ? setVia(p.pos) : choose(p.pos)) }}><Tooltip>{p.name}</Tooltip></Marker>)}
+                    {car && <Marker position={car} icon={carIcon} eventHandlers={{ contextmenu: forgetCar }}><Tooltip>Моя машина</Tooltip></Marker>}
+                    {dest && <Marker position={dest} icon={destIcon} />}
+                    {pos && <Marker ref={(m) => { marker.current = m; if (m && shown.current) m.setLatLng(shown.current); }} position={shown.current || pos} icon={arrowIcon} />}
+                </MapContainer>
+            </div>
+
+            {is3d && map && <Map3D leaflet={map} pos={going && nav && nav.off < 0.03 ? [nav.snap[1], nav.snap[0]] : pos}
+                heading={heading} follow={follow} going={going} routes={routes} active={active} places={places}
+                weather={nav ? weather : []} weatherHtml={(w) => `<span>${sky(w.code)[0]} ${deg(w.temp)}</span>`} dest={dest} car={car}
+                onRoute={setActive} onClick={(d) => !going && choose(d)} onPlace={(p) => (going ? setVia(p.pos) : choose(p.pos))} onWeather={() => setShowWeather(true)} />}
 
             {nav && (
                 <div className="hud bottom card">
@@ -290,9 +411,9 @@ export default function Navigator() {
                     {mode === 'car' && nav.sec > 32400 && <div>С ночным отдыхом: около {fmtTime(withRest(nav.sec))} (без пробок и очередей на границах)</div>}
                     <div className="bar"><i style={{ width: `${nav.progress}%` }} /></div>
                     <div className='button-down'>
-                    {!via && <button className='ostonovka' onClick={() => setAskStop(true)}>Остановка по пути</button>}
-                    <hr className='hr'/>
-                    <button className='po-sogam' onClick={() => setShowSteps(!showSteps)}>{showSteps ? 'Скрыть шаги' : 'По шагам'}</button>
+                        {!via && <button className='ostonovka' onClick={() => setAskStop(true)}>Остановка по пути</button>}
+                        <hr className='hr' />
+                        <button className='po-sogam' onClick={() => setShowSteps(!showSteps)}>{showSteps ? 'Скрыть шаги' : 'По шагам'}</button>
                     </div>
                     {showSteps && <ol className="steps">{nav.steps.filter((s) => s.km > 0).map((s) => (
                         <li key={s.at}><button onClick={() => {
@@ -301,7 +422,7 @@ export default function Navigator() {
                         }}><b>{fmtDist(s.km)}</b> {say(s.step)}</button></li>
                     ))}</ol>}
                     {going ? <button className="stop" onClick={stop}>Завершить</button> :
-                        <button className="grad" onClick={() => { setGoing(true); follow.current = true; speak('Поехали'); }}>Поехали</button>}
+                        <button className="grad" onClick={() => { askCompass(); setGoing(true); follow.current = true; speak('Поехали'); }}>Поехали</button>}
                 </div>
             )}
         </div>
